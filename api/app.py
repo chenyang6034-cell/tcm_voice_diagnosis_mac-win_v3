@@ -1,0 +1,159 @@
+"""
+Flask应用工厂 - 创建和配置Flask应用
+"""
+from flask import Flask, jsonify
+from flask_cors import CORS
+
+from config.settings import Settings
+from services.llm_service import LLMService
+from services.speech_service import SpeechService
+from services.knowledge_service import KnowledgeService
+from api.routes import health, conversation_text, conversation_audio
+from utils.logger import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def create_app(settings: Settings) -> Flask:
+    """
+    创建Flask应用
+
+    Args:
+        settings: 配置对象
+
+    Returns:
+        Flask应用实例
+    """
+    # 创建Flask实例
+    app = Flask(__name__)
+
+    # 配置
+    app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100MB
+    app.config["JSON_AS_ASCII"] = False
+    app.config["JSON_SORT_KEYS"] = False
+
+    # CORS
+    if settings.cors_enabled:
+        CORS(app, origins=settings.cors_origins)
+        logger.info("✅ CORS已启用")
+
+    # 初始化服务
+    logger.info("🔧 初始化服务组件...")
+
+    # LLM服务
+    llm_service = LLMService(settings.get_llm_config())
+    if not llm_service.client:
+        logger.error("❌ LLM服务初始化失败")
+        raise RuntimeError("LLM服务不可用")
+
+    # 语音服务
+    speech_service = SpeechService(settings.get_speech_config())
+
+    # 知识图谱服务(可选)
+    knowledge_service = None
+    neo4j_config = settings.get_neo4j_config()
+    if neo4j_config:
+        knowledge_service = KnowledgeService(neo4j_config)
+
+    # 延迟导入避免循环依赖
+    from core.conversation import ConversationManager
+    from core.diagnosis import DiagnosisEngine
+
+    # 对话管理器
+    conversation_manager = ConversationManager(
+        llm_service,
+        settings.completeness_threshold
+    )
+
+    # 诊断引擎
+    diagnosis_engine = DiagnosisEngine(llm_service, knowledge_service)
+
+    # 将服务注入到app.config
+    app.config["SERVICES"] = {
+        "settings": settings,
+        "llm_service": llm_service,
+        "speech_service": speech_service,
+        "knowledge_service": knowledge_service,
+        "conversation_manager": conversation_manager,
+        "diagnosis_engine": diagnosis_engine
+    }
+
+    # 注册路由
+    _register_routes(app)
+
+    # 错误处理
+    _register_error_handlers(app)
+
+    logger.info("✅ Flask应用创建完成")
+
+    return app
+
+
+def _register_routes(app: Flask):
+    """注册路由"""
+    logger.info("📝 注册API路由...")
+
+    services = app.config["SERVICES"]
+
+    # 健康检查
+    health_bp = health.create_blueprint(services)
+    app.register_blueprint(health_bp)
+
+    # 文字对话API (v1)
+    text_bp = conversation_text.create_blueprint(services)
+    app.register_blueprint(text_bp)
+
+    # 音频对话API (v2)
+    audio_bp = conversation_audio.create_blueprint(services)
+    app.register_blueprint(audio_bp)
+
+    # 根路径
+    @app.route("/")
+    def index():
+        return {
+            "name": "TCM Voice Diagnosis Server",
+            "version": "3.0",
+            "status": "running",
+            "endpoints": {
+                "health": "/api/health",
+                "status": "/api/status",
+                "text_api": {
+                    "start": "/api/conversation/start",
+                    "process": "/api/conversation/process",
+                    "diagnosis": "/api/conversation/diagnosis"
+                },
+                "audio_api": {
+                    "start": "/api/v2/conversation/start",
+                    "process": "/api/v2/conversation/process",
+                    "diagnosis": "/api/v2/conversation/diagnosis"
+                }
+            }
+        }
+
+    logger.info("✅ 路由注册完成")
+
+
+def _register_error_handlers(app: Flask):
+    """注册错误处理器"""
+
+    @app.errorhandler(404)
+    def not_found(error):
+        return jsonify({
+            "success": False,
+            "error": "API接口不存在"
+        }), 404
+
+    @app.errorhandler(500)
+    def internal_error(error):
+        logger.error(f"服务器内部错误: {error}")
+        return jsonify({
+            "success": False,
+            "error": "服务器内部错误"
+        }), 500
+
+    @app.errorhandler(413)
+    def request_too_large(error):
+        return jsonify({
+            "success": False,
+            "error": "请求数据过大，超过100MB限制"
+        }), 413

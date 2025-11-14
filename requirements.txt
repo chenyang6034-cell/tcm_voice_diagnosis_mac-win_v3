@@ -1,0 +1,70 @@
+# ========================================
+# 中医语音问诊系统 - 依赖包
+# Version: 3.0
+# ========================================
+
+# Web框架
+Flask==3.0.0
+Flask-CORS==4.0.0
+
+# OpenAI客户端 (兼容DeepSeek)
+openai>=1.0.0
+
+# 语音识别
+openai-whisper>=20231117
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# TTS语音合成
+pyttsx3>=2.90
+
+# 音频处理
+soundfile>=0.12.1
+pydub>=0.25.1
+
+# 知识图谱 (可选)
+py2neo>=2021.2.3
+neo4j>=5.0.0
+
+# 工具库
+requests>=2.31.0
+python-dateutil>=2.8.2
+numpy>=1.24.0
+psutil>=5.9.0
+werkzeug>=2.3.0
+
+# ========================================
+# 安装说明
+# ========================================
+
+# 1. 创建虚拟环境
+#    python -m venv venv
+#    source venv/bin/activate  # Linux/Mac
+#    venv\Scripts\activate     # Windows
+
+# 2. 安装依赖
+#    pip install -r requirements.txt
+
+# 3. 运行服务器
+#    python main.py
+
+# ========================================
+# 可选依赖
+# ========================================
+
+# GPU加速 (如有NVIDIA显卡)
+# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+
+# ========================================
+# 系统要求
+# ========================================
+
+# 最低配置:
+#   - Python 3.8+
+#   - RAM: 4GB
+#   - 磁盘: 2GB
+
+# 推荐配置:
+#   - Python 3.10+
+#   - RAM: 8GB
+#   - GPU: NVIDIA GPU (可选)

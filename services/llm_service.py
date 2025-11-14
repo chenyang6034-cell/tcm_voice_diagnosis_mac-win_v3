@@ -1,0 +1,379 @@
+"""
+LLM服务 - 处理所有与大语言模型相关的操作
+"""
+import json
+from typing import Dict, List, TYPE_CHECKING
+from openai import OpenAI
+
+from utils.logger import setup_logger
+
+# 延迟导入避免循环依赖
+if TYPE_CHECKING:
+    from core.models import PatientInfo, ConversationTurn
+
+logger = setup_logger(__name__)
+
+
+class LLMService:
+    """LLM服务类"""
+
+    def __init__(self, config: dict):
+        """
+        初始化LLM服务
+
+        Args:
+            config: LLM配置字典
+        """
+        self.config = config
+        self.client = None
+        self._initialize_client()
+
+    def _initialize_client(self):
+        """初始化OpenAI客户端"""
+        try:
+            self.client = OpenAI(
+                api_key=self.config["api_key"],
+                base_url=self.config["base_url"],
+                timeout=self.config["timeout"]
+            )
+
+            # 测试连接
+            self.client.chat.completions.create(
+                model=self.config["model"],
+                messages=[{"role": "user", "content": "test"}],
+                max_tokens=1
+            )
+
+            logger.info(f"✅ LLM服务初始化成功 (模型: {self.config['model']})")
+
+        except Exception as e:
+            logger.error(f"❌ LLM服务初始化失败: {e}")
+            self.client = None
+
+    def extract_patient_info(self, patient_input: str, context: str = "") -> Dict:
+        """
+        从患者输入中提取结构化信息
+
+        Args:
+            patient_input: 患者描述
+            context: 对话上下文
+
+        Returns:
+            提取的信息字典
+        """
+        if not self.client:
+            return {}
+
+        prompt = f"""你是经验丰富的中医医生,请从患者的话中提取关键医疗信息。
+
+{f"对话上下文：{context}" if context else ""}
+
+患者当前描述：{patient_input}
+
+请以JSON格式提取信息(只提取明确提到的内容):
+{{
+    "chief_complaint": "主诉",
+    "current_symptoms": ["症状1", "症状2"],
+    "duration": "病程时间",
+    "severity": "严重程度",
+    "tongue": "舌象",
+    "pulse": "脉象",
+    "complexion": "面色",
+    "spirit": "神态",
+    "sleep": "睡眠",
+    "appetite": "食欲",
+    "stool": "大便",
+    "urine": "小便",
+    "emotion": "情志",
+    "medical_history": "既往史",
+    "current_medications": "用药",
+    "family_history": "家族史",
+    "additional_info": "其他信息"
+}}
+
+只返回JSON,不要其他内容。"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.config["model"],
+                messages=[
+                    {"role": "system", "content": "你是专业的中医医生,擅长从对话中提取医疗信息。"},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.1,
+                max_tokens=600
+            )
+
+            content = response.choices[0].message.content.strip()
+
+            # 清理代码块标记
+            if content.startswith("```json"):
+                content = content[7:-3].strip()
+            elif content.startswith("```"):
+                content = content[3:-3].strip()
+
+            return json.loads(content)
+
+        except Exception as e:
+            logger.warning(f"信息提取失败: {e}")
+            return {}
+
+    def generate_doctor_response(
+        self,
+        patient_info: "PatientInfo",
+        context: str,
+        completeness_score: float
+    ) -> Dict:
+        """
+        生成医生回复
+
+        Args:
+            patient_info: 患者信息
+            context: 对话上下文
+            completeness_score: 信息完整性评分
+
+        Returns:
+            包含回复和完成判断的字典
+        """
+        if not self.client:
+            return {
+                "response": "请继续描述您的症状。",
+                "is_complete": False,
+                "reason": "LLM服务不可用"
+            }
+
+        info_summary = self._build_patient_summary(patient_info)
+
+        prompt = f"""你是经验丰富的中医医生,正在进行问诊。
+
+已收集患者信息:
+{info_summary}
+
+最近对话:
+{context}
+
+当前信息完整性: {completeness_score:.2f}/1.0
+
+请以JSON格式回复:
+{{
+    "response": "医生的自然回复(温和、专业、符合中医问诊习惯)",
+    "is_complete": true/false,
+    "reason": "判断完成或继续的原因"
+}}
+
+判断标准:
+1. 评分≥0.7且基本四诊信息收集完整可考虑完成
+2. 优先收集: 主诉详情→主要症状→病程→舌脉象→生活起居
+3. 一次询问1-2个相关问题,保持对话自然
+4. 体现中医特色,注重整体观念
+
+只返回JSON,不要其他内容。"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.config["model"],
+                messages=[
+                    {"role": "system", "content": "你是经验丰富的中医医生,擅长问诊和辨证。"},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=self.config["temperature"],
+                max_tokens=self.config["max_tokens"]
+            )
+
+            content = response.choices[0].message.content.strip()
+
+            # 清理代码块标记
+            if content.startswith("```json"):
+                content = content[7:-3].strip()
+            elif content.startswith("```"):
+                content = content[3:-3].strip()
+
+            return json.loads(content)
+
+        except Exception as e:
+            logger.warning(f"生成回复失败: {e}")
+            return self._fallback_response(completeness_score)
+
+    def generate_diagnosis(
+        self,
+        patient_info: "PatientInfo",
+        conversation_history: List["ConversationTurn"],
+        kg_evidence: Dict = None
+    ) -> Dict:
+        """
+        生成综合诊断
+
+        Args:
+            patient_info: 患者信息
+            conversation_history: 对话历史
+            kg_evidence: 知识图谱证据
+
+        Returns:
+            诊断结果字典
+        """
+        if not self.client:
+            return {"error": "LLM服务不可用"}
+
+        # 构建知识图谱上下文
+        kg_context = ""
+        if kg_evidence:
+            lines = []
+            for symptom, diseases in kg_evidence.items():
+                if diseases:
+                    lines.append(f"症状[{symptom}] -> 相关疾病: {', '.join(diseases[:5])}")
+            if lines:
+                kg_context = f"知识图谱分析:\n{chr(10).join(lines)}\n\n"
+
+        patient_summary = self._build_detailed_summary(patient_info)
+        conversation_text = self._format_conversation(conversation_history)
+
+        prompt = f"""你是资深中医专家,请基于完整问诊信息提供专业的中医诊断分析。
+
+{kg_context}=== 患者信息 ===
+{patient_summary}
+
+=== 问诊对话 ===
+{conversation_text}
+
+请以JSON格式提供诊断:
+{{
+    "syndrome_analysis": "中医证候分析(主要证型及辨证依据)",
+    "pathogenesis": "病机分析(发病原因和病理机制)",
+    "treatment_principle": "治疗原则建议",
+    "lifestyle_advice": "生活调理指导(饮食起居、情志调节)",
+    "further_examination": "建议进一步检查或就医指导",
+    "prognosis": "预后评估",
+    "cautions": "注意事项"
+}}
+
+要求:
+1. 严格基于中医理论进行分析
+2. 体现整体观念和辨证论治
+3. 保持专业谨慎,强调面诊重要性
+4. 不开具具体药方,只提供治疗原则
+5. 建议患者到正规中医医院就诊
+
+只返回JSON,不要其他内容。"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.config["model"],
+                messages=[
+                    {"role": "system", "content": "你是资深中医专家,擅长辨证论治和综合诊断。"},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.2,
+                max_tokens=self.config["max_tokens"]
+            )
+
+            content = response.choices[0].message.content.strip()
+
+            # 清理代码块标记
+            if content.startswith("```json"):
+                content = content[7:-3].strip()
+            elif content.startswith("```"):
+                content = content[3:-3].strip()
+
+            return json.loads(content)
+
+        except Exception as e:
+            logger.error(f"生成诊断失败: {e}")
+            return {"error": f"诊断生成失败: {e}"}
+
+    def _build_patient_summary(self, info: "PatientInfo") -> str:
+        """构建患者信息摘要"""
+        lines = []
+        if info.chief_complaint:
+            lines.append(f"主诉: {info.chief_complaint}")
+        if info.current_symptoms:
+            lines.append(f"症状: {', '.join(info.current_symptoms)}")
+        if info.duration:
+            lines.append(f"病程: {info.duration}")
+        if info.tongue:
+            lines.append(f"舌象: {info.tongue}")
+        if info.pulse:
+            lines.append(f"脉象: {info.pulse}")
+        return "\n".join(lines) if lines else "信息收集中..."
+
+    def _build_detailed_summary(self, info: "PatientInfo") -> str:
+        """构建详细患者信息"""
+        parts = []
+
+        # 基本症状
+        if info.chief_complaint or info.current_symptoms:
+            basic = []
+            if info.chief_complaint:
+                basic.append(f"主诉: {info.chief_complaint}")
+            if info.current_symptoms:
+                basic.append(f"症状: {', '.join(info.current_symptoms)}")
+            if info.duration:
+                basic.append(f"病程: {info.duration}")
+            if info.severity:
+                basic.append(f"严重程度: {info.severity}")
+            parts.append("【基本症状】\n" + "\n".join(basic))
+
+        # 中医四诊
+        tcm = []
+        if info.tongue:
+            tcm.append(f"舌象: {info.tongue}")
+        if info.pulse:
+            tcm.append(f"脉象: {info.pulse}")
+        if info.complexion:
+            tcm.append(f"面色: {info.complexion}")
+        if info.spirit:
+            tcm.append(f"神态: {info.spirit}")
+        if tcm:
+            parts.append("【中医四诊】\n" + "\n".join(tcm))
+
+        # 生活状况
+        lifestyle = []
+        if info.sleep:
+            lifestyle.append(f"睡眠: {info.sleep}")
+        if info.appetite:
+            lifestyle.append(f"食欲: {info.appetite}")
+        if info.stool:
+            lifestyle.append(f"大便: {info.stool}")
+        if info.urine:
+            lifestyle.append(f"小便: {info.urine}")
+        if info.emotion:
+            lifestyle.append(f"情志: {info.emotion}")
+        if lifestyle:
+            parts.append("【生活状况】\n" + "\n".join(lifestyle))
+
+        # 病史
+        history = []
+        if info.medical_history:
+            history.append(f"既往史: {info.medical_history}")
+        if info.current_medications:
+            history.append(f"用药史: {info.current_medications}")
+        if info.family_history:
+            history.append(f"家族史: {info.family_history}")
+        if history:
+            parts.append("【病史信息】\n" + "\n".join(history))
+
+        return "\n\n".join(parts) if parts else "信息收集不完整"
+
+    def _format_conversation(self, history: List["ConversationTurn"]) -> str:
+        """格式化对话历史"""
+        lines = []
+        for i, turn in enumerate(history[-10:], 1):
+            speaker = "医生" if turn.speaker == "doctor" else "患者"
+            lines.append(f"{i}. {speaker}: {turn.message}")
+        return "\n".join(lines)
+
+    def _fallback_response(self, completeness_score: float) -> Dict:
+        """降级响应"""
+        is_complete = completeness_score >= 0.7
+
+        if is_complete:
+            return {
+                "response": "感谢您的详细描述,我已经收集到足够的信息。现在为您生成诊断分析。",
+                "is_complete": True,
+                "reason": "信息收集完成(降级模式)"
+            }
+        else:
+            return {
+                "response": "请继续详细描述您的症状,包括什么时候开始的,有什么特点?",
+                "is_complete": False,
+                "reason": "需要更多信息(降级模式)"
+            }

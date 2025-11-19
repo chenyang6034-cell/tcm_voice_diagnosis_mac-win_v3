@@ -28,6 +28,14 @@ class Settings:
         self.tts_rate = int(os.getenv("TTS_RATE", "200"))
         self.tts_volume = float(os.getenv("TTS_VOLUME", "0.9"))
 
+        # 舌诊配置
+        self.tongue_enabled = os.getenv("TONGUE_ENABLED", "true").lower() == "true"
+        self.tongue_model_path = os.getenv(
+            "TONGUE_MODEL_PATH",
+            str(Path(__file__).parent.parent / "models" / "best.pt")
+        )
+        self.tongue_confidence = float(os.getenv("TONGUE_CONFIDENCE", "0.25"))
+
         # 知识图谱配置
         self.neo4j_enabled = os.getenv("NEO4J_ENABLED", "true").lower() == "true"
         self.neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -49,10 +57,12 @@ class Settings:
         self.base_dir = Path(__file__).parent.parent
         self.temp_dir = self.base_dir / "temp"
         self.logs_dir = self.base_dir / "logs"
+        self.models_dir = self.base_dir / "models"
 
         # 确保目录存在
         self.temp_dir.mkdir(exist_ok=True)
         self.logs_dir.mkdir(exist_ok=True)
+        self.models_dir.mkdir(exist_ok=True)
 
     def validate(self) -> bool:
         """验证配置"""
@@ -64,6 +74,12 @@ class Settings:
 
         if not self.llm_base_url:
             errors.append("❌ LLM API地址未配置")
+
+        # 验证舌诊配置
+        if self.tongue_enabled:
+            if not os.path.exists(self.tongue_model_path):
+                errors.append(f"⚠️  舌诊模型文件不存在: {self.tongue_model_path}")
+                self.tongue_enabled = False
 
         # 验证Neo4j配置
         if self.neo4j_enabled:
@@ -77,7 +93,8 @@ class Settings:
             for error in errors:
                 print(f"  {error}")
             print()
-            return False
+            # 不再直接返回False，允许部分功能运行
+            return len([e for e in errors if e.startswith("❌")]) == 0
 
         return True
 
@@ -109,5 +126,16 @@ class Settings:
             "whisper_model": self.whisper_model,
             "tts_rate": self.tts_rate,
             "tts_volume": self.tts_volume,
+            "temp_dir": str(self.temp_dir)
+        }
+
+    def get_tongue_config(self) -> Optional[dict]:
+        """获取舌诊配置字典"""
+        if not self.tongue_enabled:
+            return None
+
+        return {
+            "model_path": self.tongue_model_path,
+            "confidence": self.tongue_confidence,
             "temp_dir": str(self.temp_dir)
         }

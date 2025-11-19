@@ -8,7 +8,8 @@ from config.settings import Settings
 from services.llm_service import LLMService
 from services.speech_service import SpeechService
 from services.knowledge_service import KnowledgeService
-from api.routes import health, conversation_text, conversation_audio
+from services.tongue_service import TongueService
+from api.routes import health, conversation_text, conversation_audio, tongue_diagnosis
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -49,7 +50,19 @@ def create_app(settings: Settings) -> Flask:
     # 语音服务
     speech_service = SpeechService(settings.get_speech_config())
 
-    # 知识图谱服务(可选)
+    # 舌诊服务（可选）
+    tongue_service = None
+    tongue_config = settings.get_tongue_config()
+    if tongue_config:
+        tongue_service = TongueService(tongue_config)
+        if tongue_service.is_available():
+            logger.info("✅ 舌诊服务已启用")
+        else:
+            logger.warning("⚠️  舌诊服务不可用")
+    else:
+        logger.info("ℹ️  舌诊服务未启用")
+
+    # 知识图谱服务（可选）
     knowledge_service = None
     neo4j_config = settings.get_neo4j_config()
     if neo4j_config:
@@ -73,6 +86,7 @@ def create_app(settings: Settings) -> Flask:
         "settings": settings,
         "llm_service": llm_service,
         "speech_service": speech_service,
+        "tongue_service": tongue_service,
         "knowledge_service": knowledge_service,
         "conversation_manager": conversation_manager,
         "diagnosis_engine": diagnosis_engine
@@ -107,27 +121,51 @@ def _register_routes(app: Flask):
     audio_bp = conversation_audio.create_blueprint(services)
     app.register_blueprint(audio_bp)
 
+    # 舌诊API（如果可用）
+    if services["tongue_service"] and services["tongue_service"].is_available():
+        tongue_bp = tongue_diagnosis.create_blueprint(services)
+        app.register_blueprint(tongue_bp)
+        logger.info("✅ 舌诊API已注册")
+
     # 根路径
     @app.route("/")
     def index():
+        endpoints = {
+            "health": "/api/health",
+            "status": "/api/status",
+            "text_api": {
+                "start": "/api/conversation/start",
+                "process": "/api/conversation/process",
+                "diagnosis": "/api/conversation/diagnosis"
+            },
+            "audio_api": {
+                "start": "/api/v2/conversation/start",
+                "process": "/api/v2/conversation/process",
+                "diagnosis": "/api/v2/conversation/diagnosis"
+            }
+        }
+
+        # 如果舌诊服务可用，添加舌诊端点
+        if services["tongue_service"] and services["tongue_service"].is_available():
+            endpoints["tongue_api"] = {
+                "analyze": "/api/tongue/analyze",
+                "quick_analyze": "/api/tongue/quick-analyze",
+                "status": "/api/tongue/status"
+            }
+
         return {
             "name": "TCM Voice Diagnosis Server",
-            "version": "3.0",
+            "version": "3.1",
             "status": "running",
-            "endpoints": {
-                "health": "/api/health",
-                "status": "/api/status",
-                "text_api": {
-                    "start": "/api/conversation/start",
-                    "process": "/api/conversation/process",
-                    "diagnosis": "/api/conversation/diagnosis"
-                },
-                "audio_api": {
-                    "start": "/api/v2/conversation/start",
-                    "process": "/api/v2/conversation/process",
-                    "diagnosis": "/api/v2/conversation/diagnosis"
-                }
-            }
+            "features": {
+                "llm": True,
+                "speech": True,
+                "tongue_diagnosis": services["tongue_service"] is not None and
+                                   services["tongue_service"].is_available(),
+                "knowledge_graph": services["knowledge_service"] is not None and
+                                  services["knowledge_service"].is_available()
+            },
+            "endpoints": endpoints
         }
 
     logger.info("✅ 路由注册完成")

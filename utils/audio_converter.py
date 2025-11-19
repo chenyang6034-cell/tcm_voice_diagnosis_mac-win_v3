@@ -3,11 +3,11 @@
 """
 import os
 import time
+from pathlib import Path
 from typing import Dict
 
 try:
     from pydub import AudioSegment
-
     PYDUB_AVAILABLE = True
 except ImportError:
     PYDUB_AVAILABLE = False
@@ -35,7 +35,9 @@ class AudioConverter:
             格式名称: 'wav', 'aiff', 'mp3', 'unknown'
         """
         try:
-            with open(file_path, "rb") as f:
+            file_path = Path(file_path)
+
+            with open(str(file_path), "rb") as f:
                 header = f.read(12)
 
             # WAV: RIFF....WAVE
@@ -71,8 +73,11 @@ class AudioConverter:
                 "error": "pydub未安装"
             }
 
+        # 使用pathlib处理路径
+        input_path = Path(input_path)
+
         # 检测输入格式
-        input_format = self.detect_format(input_path)
+        input_format = self.detect_format(str(input_path))
 
         logger.info(f"🔍 检测到音频格式: {input_format}")
 
@@ -80,12 +85,12 @@ class AudioConverter:
         if input_format == "wav":
             try:
                 import wave
-                with wave.open(input_path, "rb") as wf:
+                with wave.open(str(input_path), "rb") as wf:
                     if wf.getcomptype() == "NONE":  # PCM格式
                         logger.info("✅ 已经是标准WAV格式，无需转换")
                         return {
                             "success": True,
-                            "audio_path": input_path,
+                            "audio_path": str(input_path),
                             "converted": False
                         }
             except:
@@ -95,22 +100,20 @@ class AudioConverter:
         if output_path is None:
             timestamp = int(time.time() * 1000)
             pid = os.getpid()
-            output_dir = os.path.dirname(input_path)
-            output_path = os.path.join(
-                output_dir,
-                f"converted_{timestamp}_{pid}.wav"
-            )
+            output_path = input_path.parent / f"converted_{timestamp}_{pid}.wav"
+        else:
+            output_path = Path(output_path)
 
         try:
             logger.info(f"🔄 开始转换: {input_format} -> WAV(PCM)")
 
             # 读取音频
             if input_format == "aiff":
-                audio = AudioSegment.from_file(input_path, format="aiff")
+                audio = AudioSegment.from_file(str(input_path), format="aiff")
             elif input_format == "mp3":
-                audio = AudioSegment.from_file(input_path, format="mp3")
+                audio = AudioSegment.from_file(str(input_path), format="mp3")
             else:
-                audio = AudioSegment.from_file(input_path)
+                audio = AudioSegment.from_file(str(input_path))
 
             # 转换为标准格式: 44100Hz, 单声道, 16-bit
             audio = audio.set_frame_rate(44100)
@@ -119,20 +122,20 @@ class AudioConverter:
 
             # 导出为WAV
             audio.export(
-                output_path,
+                str(output_path),
                 format="wav",
                 codec="pcm_s16le",
                 parameters=["-ar", "44100", "-ac", "1"]
             )
 
             # 验证输出
-            if not os.path.exists(output_path):
+            if not output_path.exists():
                 return {
                     "success": False,
                     "error": "转换后的文件不存在"
                 }
 
-            file_size = os.path.getsize(output_path)
+            file_size = output_path.stat().st_size
             if file_size < 1024:
                 return {
                     "success": False,
@@ -143,7 +146,7 @@ class AudioConverter:
 
             return {
                 "success": True,
-                "audio_path": output_path,
+                "audio_path": str(output_path),
                 "file_size": file_size,
                 "converted": True
             }

@@ -32,6 +32,9 @@ def create_blueprint(services: dict) -> Blueprint:
                 "success": True,
                 "patient_id": patient_id,
                 "doctor_response": doctor_opening,
+                "waiting_for_tongue_image": False,
+                "tongue_analysis_completed": False,
+                "has_pending_question": False,
                 "timestamp": datetime.now().isoformat()
             })
 
@@ -68,11 +71,17 @@ def create_blueprint(services: dict) -> Blueprint:
 
             completeness_score = conversation_manager.calculate_completeness(patient_id)
 
+            # 获取会话状态
+            session = conversation_manager.get_session(patient_id)
+
             return jsonify({
                 "success": True,
                 "doctor_response": doctor_response,
                 "is_complete": is_complete,
                 "completeness_score": completeness_score,
+                "waiting_for_tongue_image": session.waiting_for_tongue_image,
+                "tongue_analysis_completed": session.tongue_analysis_completed,
+                "has_pending_question": session.has_pending_question(),
                 "timestamp": datetime.now().isoformat()
             })
 

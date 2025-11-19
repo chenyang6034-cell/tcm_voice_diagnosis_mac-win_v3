@@ -3,7 +3,7 @@
 """
 import os
 import time
-import tempfile
+from pathlib import Path
 from typing import Dict
 import torch
 import whisper
@@ -57,6 +57,8 @@ class SpeechService:
         Returns:
             识别结果字典
         """
+        audio_path = str(Path(audio_path))  # 确保路径格式正确
+
         if not os.path.exists(audio_path):
             return {
                 "success": False,
@@ -70,7 +72,7 @@ class SpeechService:
             }
 
         try:
-            logger.info(f"🔍 开始语音识别: {os.path.basename(audio_path)}")
+            logger.info(f"🔍 开始语音识别: {Path(audio_path).name}")
 
             result = self.asr_model.transcribe(
                 audio_path,
@@ -128,19 +130,18 @@ class SpeechService:
                 "error": "文本为空"
             }
 
-        # 生成临时文件路径
+        # 生成临时文件路径（使用pathlib确保跨平台）
+        temp_dir = Path(self.config["temp_dir"])
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
         timestamp = int(time.time() * 1000)
         pid = os.getpid()
-        temp_path = os.path.join(
-            self.config["temp_dir"],
-            f"tts_raw_{timestamp}_{pid}.wav"
-        )
+        temp_path = str(temp_dir / f"tts_raw_{timestamp}_{pid}.wav")
 
         if output_path is None:
-            output_path = os.path.join(
-                self.config["temp_dir"],
-                f"tts_{timestamp}_{pid}.wav"
-            )
+            output_path = str(temp_dir / f"tts_{timestamp}_{pid}.wav")
+        else:
+            output_path = str(Path(output_path))
 
         engine = None
 
@@ -272,8 +273,9 @@ class SpeechService:
     def cleanup_file(self, file_path: str):
         """清理临时文件"""
         try:
+            file_path = str(Path(file_path))
             if os.path.exists(file_path):
                 os.remove(file_path)
-                logger.info(f"🗑️  清理临时文件: {os.path.basename(file_path)}")
+                logger.info(f"🗑️  清理临时文件: {Path(file_path).name}")
         except Exception as e:
             logger.warning(f"清理文件失败: {e}")

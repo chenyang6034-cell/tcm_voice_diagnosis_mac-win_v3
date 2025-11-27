@@ -36,6 +36,13 @@ class Settings:
         )
         self.tongue_confidence = float(os.getenv("TONGUE_CONFIDENCE", "0.25"))
 
+        # 🟢 脉诊配置（新增）
+        self.pulse_enabled = os.getenv("PULSE_ENABLED", "true").lower() == "true"
+        self.pulse_device_type = os.getenv("PULSE_DEVICE_TYPE", "mock")  # mock 或 bluetooth
+        self.pulse_bluetooth_address = os.getenv("PULSE_BLUETOOTH_ADDRESS", "")
+        self.pulse_sampling_rate = int(os.getenv("PULSE_SAMPLING_RATE", "100"))  # Hz
+        self.pulse_recording_duration = int(os.getenv("PULSE_RECORDING_DURATION", "60"))  # 秒
+
         # 知识图谱配置
         self.neo4j_enabled = os.getenv("NEO4J_ENABLED", "true").lower() == "true"
         self.neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -80,6 +87,16 @@ class Settings:
             if not os.path.exists(self.tongue_model_path):
                 errors.append(f"⚠️  舌诊模型文件不存在: {self.tongue_model_path}")
                 self.tongue_enabled = False
+
+        # 🟢 验证脉诊配置（新增）
+        if self.pulse_enabled:
+            if self.pulse_device_type not in ["mock", "bluetooth"]:
+                errors.append(f"⚠️  脉诊设备类型无效: {self.pulse_device_type}")
+                self.pulse_device_type = "mock"
+
+            if self.pulse_device_type == "bluetooth" and not self.pulse_bluetooth_address:
+                errors.append("⚠️  蓝牙设备已启用但未配置地址，将使用模拟设备")
+                self.pulse_device_type = "mock"
 
         # 验证Neo4j配置
         if self.neo4j_enabled:
@@ -137,5 +154,18 @@ class Settings:
         return {
             "model_path": self.tongue_model_path,
             "confidence": self.tongue_confidence,
+            "temp_dir": str(self.temp_dir)
+        }
+
+    def get_pulse_config(self) -> Optional[dict]:
+        """🟢 获取脉诊配置字典（新增）"""
+        if not self.pulse_enabled:
+            return None
+
+        return {
+            "device_type": self.pulse_device_type,
+            "bluetooth_address": self.pulse_bluetooth_address,
+            "sampling_rate": self.pulse_sampling_rate,
+            "recording_duration": self.pulse_recording_duration,
             "temp_dir": str(self.temp_dir)
         }

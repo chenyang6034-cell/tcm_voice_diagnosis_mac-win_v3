@@ -124,7 +124,9 @@ class LLMService:
         context: str,
         completeness_score: float,
         skip_tongue_questions: bool = False,
-        should_recommend_tongue_upload: bool = False
+        skip_pulse_questions: bool = False,
+        should_recommend_tongue_upload: bool = False,
+        should_recommend_pulse_recording: bool = False
     ) -> Dict:
         """
         生成医生回复
@@ -134,7 +136,9 @@ class LLMService:
             context: 对话上下文
             completeness_score: 信息完整性评分
             skip_tongue_questions: 是否跳过舌诊相关问题
+            skip_pulse_questions: 是否跳过脉象相关问题
             should_recommend_tongue_upload: 是否应该推荐上传舌诊照片
+            should_recommend_pulse_recording: 是否应该推荐脉诊
 
         Returns:
             包含回复和完成判断的字典
@@ -144,6 +148,7 @@ class LLMService:
                 "response": "请继续描述您的症状。",
                 "is_complete": False,
                 "recommend_tongue_upload": False,
+                "recommend_pulse_recording": False,
                 "reason": "LLM服务不可用"
             }
 
@@ -158,18 +163,41 @@ class LLMService:
                 ),
                 "is_complete": False,
                 "recommend_tongue_upload": True,
+                "recommend_pulse_recording": False,
                 "waiting_for_image": True,
                 "reason": "推荐上传舌诊照片"
             }
 
-        info_summary = self._build_patient_summary(patient_info, skip_tongue_questions)
+        # 如果需要推荐脉诊
+        if should_recommend_pulse_recording:
+            return {
+                "response": (
+                    "感谢您提供的信息。为了更准确地了解您的身体状况，"
+                    "建议您进行脉诊检测。"
+                    "请将手指放在脉诊设备上，保持放松，我会记录您的脉象。"
+                    "准备好后，点击开始按钮即可。"
+                ),
+                "is_complete": False,
+                "recommend_tongue_upload": False,
+                "recommend_pulse_recording": True,
+                "waiting_for_pulse": True,
+                "reason": "推荐进行脉诊"
+            }
+
+        info_summary = self._build_patient_summary(patient_info, skip_tongue_questions, skip_pulse_questions)
 
         # 构建特殊指令
         special_instructions = ""
         if skip_tongue_questions:
-            special_instructions = """
-⚠️ 重要提示：患者已完成AI舌诊分析，舌象信息已自动采集，不要再询问舌象相关问题（如舌色、舌苔等）。
+            special_instructions += """
+⚠️ 重要提示：患者已完成AI舌诊分析，舌象信息已自动采集，不要询问舌象相关问题（如舌色、舌苔等）。
 可以参考舌诊结果但重点询问其他信息如脉象、生活起居等。
+"""
+
+        if skip_pulse_questions:
+            special_instructions += """
+⚠️ 重要提示：患者已完成AI脉诊分析，脉象信息已自动采集，不要询问脉象相关问题（如脉位、脉率、脉力等）。
+可以参考脉诊结果但重点询问其他信息如生活起居、情志等。
 """
 
         prompt = f"""你是经验丰富的中医医生,正在进行问诊。
@@ -193,11 +221,13 @@ class LLMService:
 
 判断标准:
 1. 评分≥0.7且基本四诊信息收集完整可考虑完成
-2. 优先收集: 主诉详情→主要症状→病程→脉象→生活起居
+2. 优先收集: 主诉详情→主要症状→病程→舌脉象→生活起居
 3. 一次询问1-2个相关问题,保持对话自然
 4. 体现中医特色,注重整体观念
 5. 舌象已通过AI分析获得（如果有），重点询问脉象和其他信息
-6. 不要询问患者舌象，因为系统已推荐患者上传照片
+6. 脉象已通过AI分析获得（如果有），重点询问生活起居等信息
+7. 不要询问患者舌象，因为系统已推荐患者上传照片
+8. 不要询问患者脉象，因为系统已推荐患者使用脉诊设备
 
 只返回JSON,不要其他内容。"""
 
@@ -222,7 +252,9 @@ class LLMService:
 
             result = json.loads(content)
             result["recommend_tongue_upload"] = False
+            result["recommend_pulse_recording"] = False
             result["waiting_for_image"] = False
+            result["waiting_for_pulse"] = False
 
             return result
 
@@ -230,11 +262,68 @@ class LLMService:
             logger.warning(f"生成回复失败: {e}")
             return self._fallback_response(completeness_score)
 
+    def _build_patient_summary(self, info: "PatientInfo",
+                              skip_tongue: bool = False,
+                              skip_pulse: bool = False) -> str:
+        """构建患者信息摘要"""
+        lines = []
+        if info.chief_complaint:
+            lines.append(f"主诉: {info.chief_complaint}")
+        if info.current_symptoms:
+            lines.append(f"症状: {', '.join(info.current_symptoms)}")
+        if info.duration:
+            lines.append(f"病程: {info.duration}")
+
+        # 舌象信息处理
+        if info.tongue:
+            if skip_tongue and info.has_tongue_analysis():
+                lines.append(f"舌象: {info.tongue} (AI分析已完成)")
+            else:
+                lines.append(f"舌象: {info.tongue}")
+        elif skip_tongue and info.has_tongue_analysis():
+            lines.append(f"舌象: {info.tongue_analysis.get('tcm_description', '已采集')} (AI分析)")
+
+        # 脉象信息处理
+        if info.pulse:
+            if skip_pulse and info.has_pulse_analysis():
+                lines.append(f"脉象: {info.pulse} (AI分析已完成)")
+            else:
+                lines.append(f"脉象: {info.pulse}")
+        elif skip_pulse and info.has_pulse_analysis():
+            lines.append(f"脉象: {info.pulse_analysis.get('tcm_description', '已采集')} (AI分析)")
+
+        return "\n".join(lines) if lines else "信息收集中..."
+
+    def _fallback_response(self, completeness_score: float) -> Dict:
+        """降级响应"""
+        is_complete = completeness_score >= 0.7
+
+        if is_complete:
+            return {
+                "response": "感谢您的详细描述,我已经收集到足够的信息。现在为您生成诊断分析。",
+                "is_complete": True,
+                "recommend_tongue_upload": False,
+                "recommend_pulse_recording": False,
+                "waiting_for_image": False,
+                "waiting_for_pulse": False,
+                "reason": "信息收集完成(降级模式)"
+            }
+        else:
+            return {
+                "response": "请继续详细描述您的症状,包括什么时候开始的,有什么特点?",
+                "is_complete": False,
+                "recommend_tongue_upload": False,
+                "recommend_pulse_recording": False,
+                "waiting_for_image": False,
+                "waiting_for_pulse": False,
+                "reason": "需要更多信息(降级模式)"
+            }
+
     def generate_diagnosis(
-        self,
-        patient_info: "PatientInfo",
-        conversation_history: List["ConversationTurn"],
-        kg_evidence: Dict = None
+            self,
+            patient_info: "PatientInfo",
+            conversation_history: List["ConversationTurn"],
+            kg_evidence: Dict = None
     ) -> Dict:
         """
         生成综合诊断
@@ -276,44 +365,72 @@ class LLMService:
             syndrome_text = ", ".join([s["syndrome"] for s in syndromes[:3]])
 
             tongue_ai_context = f"""
-AI舌诊分析结果:
-- 检测特征: {', '.join(tongue_features)}
-- 中医描述: {tongue_analysis.get('tcm_description', '未知')}
-- 推测证型: {syndrome_text if syndrome_text else '待综合判断'}
-- 严重程度: {clinical.get('overall_severity', '未评估')}
+    AI舌诊分析结果:
+    - 检测特征: {', '.join(tongue_features)}
+    - 中医描述: {tongue_analysis.get('tcm_description', '未知')}
+    - 推测证型: {syndrome_text if syndrome_text else '待综合判断'}
+    - 严重程度: {clinical.get('overall_severity', '未评估')}
 
-"""
+    """
+
+        # 构建脉诊AI分析上下文
+        pulse_ai_context = ""
+        if patient_info.has_pulse_analysis():
+            pulse_analysis = patient_info.pulse_analysis
+            clinical = pulse_analysis.get("clinical_analysis", {})
+
+            pulse_features = {
+                "位": pulse_analysis.get("pulse_position", ""),
+                "率": pulse_analysis.get("pulse_rate", ""),
+                "律": pulse_analysis.get("pulse_rhythm", ""),
+                "力": pulse_analysis.get("pulse_strength", ""),
+                "形": pulse_analysis.get("pulse_shape", "")
+            }
+
+            syndromes = clinical.get("possible_syndromes", [])
+            syndrome_text = ", ".join(syndromes[:3])
+
+            pulse_ai_context = f"""
+    AI脉诊分析结果:
+    - 脉象类型: {pulse_analysis.get('pulse_type', '未知')}
+    - 脉象特征: 位{pulse_features['位']}、率{pulse_features['率']}、力{pulse_features['力']}、形{pulse_features['形']}
+    - 中医描述: {pulse_analysis.get('tcm_description', '未知')}
+    - 推测证型: {syndrome_text if syndrome_text else '待综合判断'}
+    - 严重程度: {clinical.get('severity', '未评估')}
+    - 心率: {pulse_analysis.get('metrics', {}).get('heart_rate', 0):.1f} bpm
+
+    """
 
         patient_summary = self._build_detailed_summary(patient_info)
         conversation_text = self._format_conversation(conversation_history)
 
         prompt = f"""你是资深中医专家,请基于完整问诊信息提供专业的中医诊断分析。
 
-{kg_context}{tongue_ai_context}=== 患者信息 ===
-{patient_summary}
+    {kg_context}{tongue_ai_context}{pulse_ai_context}=== 患者信息 ===
+    {patient_summary}
 
-=== 问诊对话 ===
-{conversation_text}
+    === 问诊对话 ===
+    {conversation_text}
 
-请以JSON格式提供诊断:
-{{
-    "syndrome_analysis": "中医证候分析(主要证型及辨证依据，结合AI舌诊结果)",
-    "pathogenesis": "病机分析(发病原因和病理机制)",
-    "treatment_principle": "治疗原则建议",
-    "lifestyle_advice": "生活调理指导(饮食起居、情志调节)",
-    "further_examination": "建议进一步检查或就医指导",
-    "prognosis": "预后评估",
-    "cautions": "注意事项"
-}}
+    请以JSON格式提供诊断:
+    {{
+        "syndrome_analysis": "中医证候分析(主要证型及辨证依据，结合AI舌诊和脉诊结果)",
+        "pathogenesis": "病机分析(发病原因和病理机制)",
+        "treatment_principle": "治疗原则建议",
+        "lifestyle_advice": "生活调理指导(饮食起居、情志调节)",
+        "further_examination": "建议进一步检查或就医指导",
+        "prognosis": "预后评估",
+        "cautions": "注意事项"
+    }}
 
-要求:
-1. 严格基于中医理论进行分析，充分参考AI舌诊分析结果
-2. 体现整体观念和辨证论治
-3. 保持专业谨慎,强调面诊重要性
-4. 不开具具体药方,只提供治疗原则
-5. 建议患者到正规中医医院就诊
+    要求:
+    1. 严格基于中医理论进行分析，充分参考AI舌诊和脉诊分析结果
+    2. 体现整体观念和辨证论治
+    3. 保持专业谨慎,强调面诊重要性
+    4. 不开具具体药方,只提供治疗原则
+    5. 建议患者到正规中医医院就诊
 
-只返回JSON,不要其他内容。"""
+    只返回JSON,不要其他内容。"""
 
         try:
             response = self.client.chat.completions.create(
@@ -340,31 +457,6 @@ AI舌诊分析结果:
             logger.error(f"生成诊断失败: {e}")
             return {"error": f"诊断生成失败: {e}"}
 
-    def _build_patient_summary(self, info: "PatientInfo",
-                              skip_tongue: bool = False) -> str:
-        """构建患者信息摘要"""
-        lines = []
-        if info.chief_complaint:
-            lines.append(f"主诉: {info.chief_complaint}")
-        if info.current_symptoms:
-            lines.append(f"症状: {', '.join(info.current_symptoms)}")
-        if info.duration:
-            lines.append(f"病程: {info.duration}")
-
-        # 舌象信息处理
-        if info.tongue:
-            if skip_tongue and info.has_tongue_analysis():
-                lines.append(f"舌象: {info.tongue} (AI分析已完成)")
-            else:
-                lines.append(f"舌象: {info.tongue}")
-        elif skip_tongue and info.has_tongue_analysis():
-            lines.append(f"舌象: {info.tongue_analysis.get('tcm_description', '已采集')} (AI分析)")
-
-        if info.pulse:
-            lines.append(f"脉象: {info.pulse}")
-
-        return "\n".join(lines) if lines else "信息收集中..."
-
     def _build_detailed_summary(self, info: "PatientInfo") -> str:
         """构建详细患者信息"""
         parts = []
@@ -390,6 +482,8 @@ AI舌诊分析结果:
                 tcm.append("  (备注: 基于AI舌诊图像分析)")
         if info.pulse:
             tcm.append(f"脉象: {info.pulse}")
+            if info.has_pulse_analysis():
+                tcm.append("  (备注: 基于AI脉诊设备分析)")
         if info.complexion:
             tcm.append(f"面色: {info.complexion}")
         if info.spirit:
@@ -434,24 +528,3 @@ AI舌诊分析结果:
             speaker = "医生" if turn.speaker == "doctor" else "患者"
             lines.append(f"{i}. {speaker}: {turn.message}")
         return "\n".join(lines)
-
-    def _fallback_response(self, completeness_score: float) -> Dict:
-        """降级响应"""
-        is_complete = completeness_score >= 0.7
-
-        if is_complete:
-            return {
-                "response": "感谢您的详细描述,我已经收集到足够的信息。现在为您生成诊断分析。",
-                "is_complete": True,
-                "recommend_tongue_upload": False,
-                "waiting_for_image": False,
-                "reason": "信息收集完成(降级模式)"
-            }
-        else:
-            return {
-                "response": "请继续详细描述您的症状,包括什么时候开始的,有什么特点?",
-                "is_complete": False,
-                "recommend_tongue_upload": False,
-                "waiting_for_image": False,
-                "reason": "需要更多信息(降级模式)"
-            }

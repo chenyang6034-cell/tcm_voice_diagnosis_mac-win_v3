@@ -104,8 +104,14 @@ class ConversationManager:
         # 判断是否应跳过舌诊问题
         skip_tongue = session.should_skip_tongue_questions()
 
+        # 判断是否应跳过脉诊问题
+        skip_pulse = session.should_skip_pulse_questions()
+
         # 判断是否应该推荐上传舌诊照片
-        should_recommend_upload = session.should_recommend_tongue_upload()
+        should_recommend_tongue_upload = session.should_recommend_tongue_upload()
+
+        # 判断是否应该推荐脉诊
+        should_recommend_pulse_recording = session.should_recommend_pulse_recording()
 
         # 生成医生回复
         result = self.llm_service.generate_doctor_response(
@@ -113,7 +119,9 @@ class ConversationManager:
             context,
             completeness_score,
             skip_tongue_questions=skip_tongue,
-            should_recommend_tongue_upload=should_recommend_upload
+            skip_pulse_questions=skip_pulse,
+            should_recommend_tongue_upload=should_recommend_tongue_upload,
+            should_recommend_pulse_recording=should_recommend_pulse_recording
         )
 
         doctor_response = result["response"]
@@ -124,13 +132,18 @@ class ConversationManager:
             session.set_waiting_for_tongue_image()
             logger.info(f"📸 已推荐患者上传舌诊照片 - 患者ID: {patient_id}")
 
+        # 如果推荐了脉诊，设置等待状态
+        if result.get("recommend_pulse_recording", False):
+            session.set_waiting_for_pulse_recording()
+            logger.info(f"🫀 已推荐患者进行脉诊 - 患者ID: {patient_id}")
+
         # 记录医生回复
         session.add_turn("doctor", doctor_response, extracted_info)
 
         logger.info(
             f"🔄 对话轮次: {session.get_turn_count()}, "
-            f"完成: {is_complete}, 舌诊已完成: {skip_tongue}, "
-            f"等待舌诊: {session.waiting_for_tongue_image}"
+            f"完成: {is_complete}, 舌诊已完成: {skip_tongue}, 脉诊已完成: {skip_pulse}, "
+            f"等待舌诊: {session.waiting_for_tongue_image}, 等待脉诊: {session.waiting_for_pulse_recording}"
         )
 
         return doctor_response, is_complete
@@ -183,11 +196,18 @@ class ConversationManager:
                 context,
                 completeness_score,
                 skip_tongue_questions=True,  # 舌诊已完成
-                should_recommend_tongue_upload=False
+                skip_pulse_questions=session.should_skip_pulse_questions(),
+                should_recommend_tongue_upload=False,
+                should_recommend_pulse_recording=session.should_recommend_pulse_recording()
             )
 
             doctor_response = result["response"]
             is_complete = result["is_complete"]
+
+            # 如果推荐了脉诊，设置等待状态
+            if result.get("recommend_pulse_recording", False):
+                session.set_waiting_for_pulse_recording()
+                logger.info(f"🫀 舌诊后推荐脉诊 - 患者ID: {patient_id}")
 
             logger.info(f"🆕 舌诊后生成新问题 - 患者ID: {patient_id}")
 
@@ -196,6 +216,74 @@ class ConversationManager:
 
         logger.info(
             f"🔄 舌诊上传后继续问诊 - 患者ID: {patient_id}, "
+            f"完成: {is_complete}, 完整性: {self.calculate_completeness(patient_id):.2f}"
+        )
+
+        return doctor_response, is_complete
+
+    def continue_after_pulse_recording(self, patient_id: str) -> Tuple[str, bool]:
+        """
+        脉诊完成后继续问诊
+
+        逻辑：
+        1. 检查是否有待回复的问题
+        2. 如果有，复述该问题
+        3. 如果没有，调用LLM生成新问题
+
+        Args:
+            patient_id: 患者ID
+
+        Returns:
+            (医生回复, 是否完成)
+        """
+        if patient_id not in self.sessions:
+            raise ValueError(f"患者{patient_id}不存在")
+
+        session = self.sessions[patient_id]
+
+        # 确认脉诊已完成
+        if not session.pulse_analysis_completed:
+            logger.warning(f"脉诊尚未完成，但尝试继续问诊 - 患者ID: {patient_id}")
+
+        # 检查是否有待回复的问题
+        if session.has_pending_question():
+            pending_q = session.get_pending_question()
+
+            doctor_response = (
+                f"感谢您完成脉诊，我已记录您的脉象信息。"
+                f"现在请回答之前的问题：{pending_q}"
+            )
+
+            is_complete = False
+
+            logger.info(f"📋 脉诊后复述待回复问题 - 患者ID: {patient_id}")
+
+        else:
+            # 没有待回复问题，生成新问题
+            completeness_score = self.calculate_completeness(patient_id)
+            context = session.get_recent_context()
+
+            # 生成下一个问题（脉诊和舌诊都已完成，应跳过相关问题）
+            result = self.llm_service.generate_doctor_response(
+                session.patient_info,
+                context,
+                completeness_score,
+                skip_tongue_questions=session.should_skip_tongue_questions(),
+                skip_pulse_questions=True,  # 脉诊已完成
+                should_recommend_tongue_upload=False,
+                should_recommend_pulse_recording=False
+            )
+
+            doctor_response = result["response"]
+            is_complete = result["is_complete"]
+
+            logger.info(f"🆕 脉诊后生成新问题 - 患者ID: {patient_id}")
+
+        # 记录医生回复
+        session.add_turn("doctor", doctor_response)
+
+        logger.info(
+            f"🔄 脉诊完成后继续问诊 - 患者ID: {patient_id}, "
             f"完成: {is_complete}, 完整性: {self.calculate_completeness(patient_id):.2f}"
         )
 
@@ -243,6 +331,10 @@ class ConversationManager:
 
         # 如果有舌诊AI分析，舌象自动计为完整
         if info.has_tongue_analysis() and not info.tongue:
+            tcm_count += 1
+
+        # 如果有脉诊AI分析，脉象自动计为完整
+        if info.has_pulse_analysis() and not info.pulse:
             tcm_count += 1
 
         scores["tcm_diagnosis"] = min(tcm_count / 2.0, 1.0)
@@ -297,6 +389,43 @@ class ConversationManager:
 
         return True
 
+    def attach_pulse_analysis(self, patient_id: str, pulse_analysis: Dict) -> bool:
+        """
+        将脉诊分析结果附加到会话
+
+        Args:
+            patient_id: 患者ID
+            pulse_analysis: 脉诊分析结果
+
+        Returns:
+            是否成功
+        """
+        if patient_id not in self.sessions:
+            logger.warning(f"患者{patient_id}不存在，无法附加脉诊结果")
+            return False
+
+        session = self.sessions[patient_id]
+
+        # 提取脉诊描述
+        pulse_desc = pulse_analysis.get("tcm_description", "")
+
+        # 更新患者信息
+        session.update_patient_info(
+            pulse=pulse_desc,
+            pulse_analysis=pulse_analysis
+        )
+
+        logger.info(f"✅ 脉诊分析已附加到患者: {patient_id}")
+
+        # 添加系统消息到对话历史
+        system_message = (
+            f"[系统] 患者已完成脉诊，AI分析结果：{pulse_desc}。"
+            f"脉象类型: {pulse_analysis.get('pulse_type', '未知')}。"
+        )
+        session.add_turn("system", system_message)
+
+        return True
+
     def get_session(self, patient_id: str) -> ConversationSession:
         """获取会话"""
         if patient_id not in self.sessions:
@@ -319,6 +448,8 @@ class ConversationManager:
                 "completeness": self.calculate_completeness(pid),
                 "tongue_analyzed": session.tongue_analysis_completed,
                 "waiting_for_tongue": session.waiting_for_tongue_image,
+                "pulse_analyzed": session.pulse_analysis_completed,
+                "waiting_for_pulse": session.waiting_for_pulse_recording,
                 "has_pending_question": session.has_pending_question(),
                 "created_at": session.created_at.isoformat()
             }

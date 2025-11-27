@@ -9,7 +9,8 @@ from services.llm_service import LLMService
 from services.speech_service import SpeechService
 from services.knowledge_service import KnowledgeService
 from services.tongue_service import TongueService
-from api.routes import health, conversation_text, conversation_audio, tongue_diagnosis
+from services.pulse_service import PulseService
+from api.routes import health, conversation_text, conversation_audio, tongue_diagnosis, pulse_diagnosis
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -62,6 +63,18 @@ def create_app(settings: Settings) -> Flask:
     else:
         logger.info("ℹ️  舌诊服务未启用")
 
+    # 脉诊服务（可选）
+    pulse_service = None
+    pulse_config = settings.get_pulse_config()
+    if pulse_config:
+        pulse_service = PulseService(pulse_config)
+        if pulse_service.is_available():
+            logger.info("✅ 脉诊服务已启用")
+        else:
+            logger.warning("⚠️  脉诊服务不可用")
+    else:
+        logger.info("ℹ️  脉诊服务未启用")
+
     # 知识图谱服务（可选）
     knowledge_service = None
     neo4j_config = settings.get_neo4j_config()
@@ -87,6 +100,7 @@ def create_app(settings: Settings) -> Flask:
         "llm_service": llm_service,
         "speech_service": speech_service,
         "tongue_service": tongue_service,
+        "pulse_service": pulse_service,
         "knowledge_service": knowledge_service,
         "conversation_manager": conversation_manager,
         "diagnosis_engine": diagnosis_engine
@@ -127,6 +141,12 @@ def _register_routes(app: Flask):
         app.register_blueprint(tongue_bp)
         logger.info("✅ 舌诊API已注册")
 
+    # 脉诊API（如果可用）
+    if services["pulse_service"] and services["pulse_service"].is_available():
+        pulse_bp = pulse_diagnosis.create_blueprint(services)
+        app.register_blueprint(pulse_bp)
+        logger.info("✅ 脉诊API已注册")
+
     # 根路径
     @app.route("/")
     def index():
@@ -153,15 +173,31 @@ def _register_routes(app: Flask):
                 "status": "/api/tongue/status"
             }
 
+        # 如果脉诊服务可用，添加脉诊端点
+        if services["pulse_service"] and services["pulse_service"].is_available():
+            endpoints["pulse_api"] = {
+                "device_connect": "/api/pulse/device/connect",
+                "device_disconnect": "/api/pulse/device/disconnect",
+                "recording_start": "/api/pulse/recording/start",
+                "recording_stop": "/api/pulse/recording/stop",
+                "recording_status": "/api/pulse/recording/status",
+                "analyze": "/api/pulse/analyze",
+                "quick_analyze": "/api/pulse/quick-analyze",
+                "waveform": "/api/pulse/waveform/<recording_id>",
+                "status": "/api/pulse/status"
+            }
+
         return {
             "name": "TCM Voice Diagnosis Server",
-            "version": "3.1",
+            "version": "3.2",
             "status": "running",
             "features": {
                 "llm": True,
                 "speech": True,
                 "tongue_diagnosis": services["tongue_service"] is not None and
                                    services["tongue_service"].is_available(),
+                "pulse_diagnosis": services["pulse_service"] is not None and
+                                  services["pulse_service"].is_available(),
                 "knowledge_graph": services["knowledge_service"] is not None and
                                   services["knowledge_service"].is_available()
             },

@@ -126,7 +126,8 @@ class LLMService:
         skip_tongue_questions: bool = False,
         skip_pulse_questions: bool = False,
         should_recommend_tongue_upload: bool = False,
-        should_recommend_pulse_recording: bool = False
+        should_recommend_pulse_recording: bool = False,
+        asked_topics: List[str] = None
     ) -> Dict:
         """
         生成医生回复
@@ -139,6 +140,7 @@ class LLMService:
             skip_pulse_questions: 是否跳过脉象相关问题
             should_recommend_tongue_upload: 是否应该推荐上传舌诊照片
             should_recommend_pulse_recording: 是否应该推荐脉诊
+            asked_topics: 已询问过的话题列表，避免重复询问
 
         Returns:
             包含回复和完成判断的字典
@@ -200,6 +202,15 @@ class LLMService:
 可以参考脉诊结果但重点询问其他信息如生活起居、情志等。
 """
 
+        # 构建已询问话题的提示
+        asked_topics_instruction = ""
+        if asked_topics and len(asked_topics) > 0:
+            asked_topics_instruction = f"""
+⚠️ 重要：以下话题已经询问过，请不要重复询问：
+{', '.join(asked_topics)}
+请询问尚未涉及的新话题，或者直接结束问诊。
+"""
+
         prompt = f"""你是经验丰富的中医医生,正在进行问诊。
 
 已收集患者信息:
@@ -212,10 +223,13 @@ class LLMService:
 
 {special_instructions}
 
+{asked_topics_instruction}
+
 请以JSON格式回复:
 {{
     "response": "医生的自然回复(温和、专业、符合中医问诊习惯)",
     "is_complete": true/false,
+    "asked_topic": "本次询问的话题分类(如:睡眠、食欲、大便、小便、情志、病史等)，如果是结束语则为空",
     "reason": "判断完成或继续的原因"
 }}
 
@@ -228,6 +242,11 @@ class LLMService:
 6. 脉象已通过AI分析获得（如果有），重点询问生活起居等信息
 7. 不要询问患者舌象，因为系统已推荐患者上传照片
 8. 不要询问患者脉象，因为系统已推荐患者使用脉诊设备
+9. **绝对不要重复询问已经询问过的话题**
+10. **当is_complete为true时，response必须是感谢患者配合的结束语，表示问诊结束即将生成报告，不要再提问任何问题**
+
+结束语示例（仅当is_complete为true时使用）:
+"感谢您的详细描述和配合，问诊信息收集完毕。我现在为您综合分析并生成诊断报告，请稍候。"
 
 只返回JSON,不要其他内容。"""
 
@@ -255,6 +274,17 @@ class LLMService:
             result["recommend_pulse_recording"] = False
             result["waiting_for_image"] = False
             result["waiting_for_pulse"] = False
+
+            # 如果LLM判断完成但回复中仍包含问号，强制使用结束语
+            if result.get("is_complete", False):
+                response_text = result.get("response", "")
+                if "?" in response_text or "？" in response_text:
+                    result["response"] = (
+                        "感谢您的详细描述和耐心配合，问诊信息收集已完成。"
+                        "我现在为您综合分析并生成中医诊断报告，请稍候。"
+                    )
+                    result["asked_topic"] = ""
+                    logger.info("📝 问诊完成，强制使用结束语替换含问号的回复")
 
             return result
 

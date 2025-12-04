@@ -192,6 +192,9 @@ class ConversationSession:
         self.pending_question: Optional[str] = None  # 当前待回复的医生问题
         self.pending_question_turn_index: Optional[int] = None  # 问题所在的轮次索引
 
+        # 已询问话题追踪（避免重复询问）
+        self.asked_topics: List[str] = []
+
     def add_turn(self, speaker: str, message: str, extracted_info: Dict = None):
         """添加对话轮次"""
         turn = ConversationTurn(
@@ -261,6 +264,15 @@ class ConversationSession:
         """清除待回复问题"""
         self.pending_question = None
         self.pending_question_turn_index = None
+
+    def add_asked_topic(self, topic: str):
+        """添加已询问的话题"""
+        if topic and topic not in self.asked_topics:
+            self.asked_topics.append(topic)
+
+    def get_asked_topics(self) -> List[str]:
+        """获取已询问的话题列表"""
+        return self.asked_topics.copy()
 
     def get_turn_count(self) -> int:
         """获取对话轮数"""

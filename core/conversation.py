@@ -121,11 +121,17 @@ class ConversationManager:
             skip_tongue_questions=skip_tongue,
             skip_pulse_questions=skip_pulse,
             should_recommend_tongue_upload=should_recommend_tongue_upload,
-            should_recommend_pulse_recording=should_recommend_pulse_recording
+            should_recommend_pulse_recording=should_recommend_pulse_recording,
+            asked_topics=session.get_asked_topics()
         )
 
         doctor_response = result["response"]
         is_complete = result["is_complete"]
+
+        # 记录本次询问的话题（避免重复询问）
+        asked_topic = result.get("asked_topic", "")
+        if asked_topic:
+            session.add_asked_topic(asked_topic)
 
         # 如果推荐了上传舌诊，设置等待状态
         if result.get("recommend_tongue_upload", False):
@@ -198,11 +204,17 @@ class ConversationManager:
                 skip_tongue_questions=True,  # 舌诊已完成
                 skip_pulse_questions=session.should_skip_pulse_questions(),
                 should_recommend_tongue_upload=False,
-                should_recommend_pulse_recording=session.should_recommend_pulse_recording()
+                should_recommend_pulse_recording=session.should_recommend_pulse_recording(),
+                asked_topics=session.get_asked_topics()
             )
 
             doctor_response = result["response"]
             is_complete = result["is_complete"]
+
+            # 记录本次询问的话题
+            asked_topic = result.get("asked_topic", "")
+            if asked_topic:
+                session.add_asked_topic(asked_topic)
 
             # 如果推荐了脉诊，设置等待状态
             if result.get("recommend_pulse_recording", False):
@@ -271,11 +283,17 @@ class ConversationManager:
                 skip_tongue_questions=session.should_skip_tongue_questions(),
                 skip_pulse_questions=True,  # 脉诊已完成
                 should_recommend_tongue_upload=False,
-                should_recommend_pulse_recording=False
+                should_recommend_pulse_recording=False,
+                asked_topics=session.get_asked_topics()
             )
 
             doctor_response = result["response"]
             is_complete = result["is_complete"]
+
+            # 记录本次询问的话题
+            asked_topic = result.get("asked_topic", "")
+            if asked_topic:
+                session.add_asked_topic(asked_topic)
 
             logger.info(f"🆕 脉诊后生成新问题 - 患者ID: {patient_id}")
 
